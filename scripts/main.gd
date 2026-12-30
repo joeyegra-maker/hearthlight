@@ -1,9 +1,10 @@
 extends Node3D
 
 ## Hearthlight — a short cozy 3D game.
-## Find five glowing embers around the garden, then light the porch lantern
-## before the dusk timer runs out. WASD/arrows move, Space jumps, E interacts,
-## R restarts. On phones and tablets, on-screen stick and buttons do the same.
+## Find five glowing embers around the garden and inside the house, then light
+## the porch lantern before the dusk timer runs out. WASD/arrows move, Space
+## jumps, E lights the hearth, F opens the front door, R restarts. On phones
+## and tablets, on-screen stick and buttons do the same.
 
 const TouchControlsScript := preload("res://scripts/touch_controls.gd")
 
@@ -17,7 +18,7 @@ const EMBER_POSITIONS := [
 	Vector3(10.5, 0.0, 12.8),
 	Vector3(13.2, 0.0, 5.0),
 	Vector3(-13.2, 0.0, 5.0),
-	Vector3(6.6, 0.0, 18.0),
+	Vector3(-1.5, 0.53, -0.45),
 ]
 const BEACON_POS := Vector3(1.72, 0.53, 4.38)
 const CAMERA_OFFSET := Vector3(0.0, 11.8, 15.8)
@@ -53,6 +54,9 @@ var _camera_look := Vector3.ZERO
 var _win_time := 0.0
 var _elapsed := 0.0
 var _near_beacon := false
+var _near_door := false
+var _player_indoors := false
+var _indoor_blend := 0.0
 var _context_override_timer := 0.0
 var _context_override_text := ""
 var _context_state := ""
@@ -149,6 +153,7 @@ func _setup_input() -> void:
 	_bind_action("move_down", [KEY_S, KEY_DOWN])
 	_bind_action("jump", [KEY_SPACE])
 	_bind_action("interact", [KEY_E])
+	_bind_action("door", [KEY_F, KEY_ENTER, KEY_KP_ENTER])
 	_bind_action("restart", [KEY_R])
 	_bind_action("start", [KEY_ENTER, KEY_KP_ENTER, KEY_SPACE])
 
@@ -407,6 +412,11 @@ func _enter_title() -> void:
 	state = State.TITLE
 	time_left = RUN_TIME
 	embers_found = 0
+	_near_door = false
+	_player_indoors = false
+	_indoor_blend = 0.0
+	if world != null:
+		world.set_door_open(false, true)
 	player.controls_enabled = false
 	if touch_controls != null:
 		touch_controls.set_active(false)
@@ -429,11 +439,15 @@ func _start_game() -> void:
 	_context_override_timer = 0.0
 	_context_override_text = ""
 	_near_beacon = false
+	_near_door = false
+	_player_indoors = false
+	_indoor_blend = 0.0
 	_context_state = ""
 	for ember in embers:
 		ember.reset_ember()
 	player.reset_to(SPAWN_POINT)
 	player.controls_enabled = focused
+	world.set_door_open(false, true)
 	world.set_glow(0.0, 0.0)
 	_update_beacon_visuals(0, false)
 	_title_overlay.visible = false
@@ -447,7 +461,7 @@ func _start_game() -> void:
 	_toast_label.modulate.a = 0.0
 	_update_hud()
 	sfx.play("start")
-	_show_toast("Find five embers hidden around the garden", 2.8)
+	_show_toast("Find five embers — one is inside the house", 2.8)
 
 
 func _end_game(won: bool) -> void:
@@ -570,10 +584,12 @@ func _process(delta: float) -> void:
 			_update_context(delta)
 			if time_left <= 0.0:
 				_end_game(false)
-		else:
-			_context_panel.visible = false
-		_update_timer_label()
-	elif state == State.WON:
+	else:
+		_context_panel.visible = false
+	_player_indoors = state == State.PLAYING and world.is_inside_house(player.global_position)
+	world.set_indoor_view(_indoor_blend >= 0.5)
+	_update_timer_label()
+	if state == State.WON:
 		_win_time += delta
 		world.set_glow(1.0, clampf(_win_time / 0.8, 0.0, 1.0))
 
@@ -594,8 +610,16 @@ func _update_context(delta: float) -> void:
 	_context_override_timer = maxf(0.0, _context_override_timer - delta)
 	var dx := player.global_position.x - BEACON_POS.x
 	var dz := player.global_position.z - BEACON_POS.z
-	_near_beacon = dx * dx + dz * dz < 1.8 * 1.8 and player.global_position.y > 0.12
+	_near_beacon = dx * dx + dz * dz < 1.55 * 1.55 and player.global_position.y > 0.12
+	_near_door = world.is_near_door(player.global_position)
 
+	if focused and Input.is_action_just_pressed("door") and _near_door:
+		if world.toggle_door(player.global_position):
+			sfx.play("door")
+		else:
+			sfx.play("denied")
+			_context_override_timer = 1.7
+			_context_override_text = "Step clear of the doorway first."
 	if focused and Input.is_action_just_pressed("interact"):
 		_handle_interact()
 		if state != State.PLAYING:
@@ -603,7 +627,17 @@ func _update_context(delta: float) -> void:
 
 	var mode := "hidden"
 	var text := ""
-	if _near_beacon:
+	if _near_door:
+		if _context_override_timer > 0.0:
+			mode = "warning"
+			text = _context_override_text
+		else:
+			mode = "action"
+			if world.door_is_open:
+				text = "Tap DOOR to close the door" if _touch_mode else "Press F to close the door"
+			else:
+				text = "Tap DOOR to open the door" if _touch_mode else "Press F to open the door"
+	elif _near_beacon:
 		if _context_override_timer > 0.0:
 			mode = "warning"
 			text = _context_override_text
@@ -693,6 +727,10 @@ func _update_camera(delta: float) -> void:
 	var desired_look := Vector3.ZERO
 	var desired_fov := PLAY_FOV
 	var follow_speed := 4.0
+	var indoor_target := 1.0 if state == State.PLAYING and _player_indoors else 0.0
+	_indoor_blend = lerpf(_indoor_blend, indoor_target, 1.0 - exp(-6.0 * delta))
+	if absf(_indoor_blend - indoor_target) < 0.002:
+		_indoor_blend = indoor_target
 
 	match state:
 		State.TITLE:
@@ -702,10 +740,22 @@ func _update_camera(delta: float) -> void:
 			follow_speed = 2.0
 		State.PLAYING:
 			var focus := player.global_position
-			desired_pos = focus + CAMERA_OFFSET
-			desired_look = focus + Vector3(0.0, 1.5, 0.0) + CAMERA_LOOK_BIAS
-			desired_fov = PLAY_FOV
-			follow_speed = 4.2
+			var outdoor_pos := focus + CAMERA_OFFSET
+			var outdoor_look := focus + Vector3(0.0, 1.5, 0.0) + CAMERA_LOOK_BIAS
+			# Indoor camera stays inside the room: above and behind the player,
+			# clamped inside the walls and under the ceiling.
+			var indoor_pos := Vector3(
+				clampf(focus.x, -3.4, 3.4),
+				clampf(focus.y + 3.5, 2.6, 4.05),
+				clampf(focus.z + 3.3, -1.9, 2.4))
+			var indoor_look := Vector3(
+				clampf(focus.x, -3.5, 3.5),
+				focus.y + 1.25,
+				clampf(focus.z - 1.0, -2.9, 2.9))
+			desired_pos = outdoor_pos.lerp(indoor_pos, _indoor_blend)
+			desired_look = outdoor_look.lerp(indoor_look, _indoor_blend)
+			desired_fov = lerpf(PLAY_FOV, 52.0, _indoor_blend)
+			follow_speed = lerpf(4.2, 5.2, _indoor_blend)
 		State.WON:
 			desired_look = Vector3(-3.8, 3.05, 4.0)
 			desired_pos = _framed_cinematic(Vector3(1.2 + sin(_win_time * 0.3) * 0.3, 7.4, 21.0), desired_look)
@@ -963,7 +1013,7 @@ func _build_hud() -> void:
 	_controls_panel.anchor_right = 1.0
 	_controls_panel.anchor_top = 0.0
 	_controls_panel.anchor_bottom = 0.0
-	_controls_panel.offset_left = -356.0
+	_controls_panel.offset_left = -420.0
 	_controls_panel.offset_right = -24.0
 	_controls_panel.offset_top = 20.0
 	_controls_panel.offset_bottom = 94.0
@@ -975,7 +1025,7 @@ func _build_hud() -> void:
 	controls_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_controls_panel.add_child(controls_box)
 	controls_box.add_child(_label("WASD / Arrows  move   ·   Space  jump", 15, Color(0.93, 0.88, 0.8, 0.86), _font_body, HORIZONTAL_ALIGNMENT_RIGHT))
-	controls_box.add_child(_label("E  light hearth   ·   R  restart", 15, Color(0.93, 0.88, 0.8, 0.86), _font_body, HORIZONTAL_ALIGNMENT_RIGHT))
+	controls_box.add_child(_label("E  light hearth   ·   F  door   ·   R  restart", 15, Color(0.93, 0.88, 0.8, 0.86), _font_body, HORIZONTAL_ALIGNMENT_RIGHT))
 
 	# Context prompt near the bottom of the screen.
 	_context_panel = PanelContainer.new()
@@ -1049,8 +1099,8 @@ func _build_title_overlay() -> void:
 	panel.anchor_bottom = 0.5
 	panel.offset_left = 54.0
 	panel.offset_right = 574.0
-	panel.offset_top = -298.0
-	panel.offset_bottom = 298.0
+	panel.offset_top = -312.0
+	panel.offset_bottom = 312.0
 
 	var box := VBoxContainer.new()
 	box.add_theme_constant_override("separation", 0)
@@ -1068,7 +1118,7 @@ func _build_title_overlay() -> void:
 	box.add_child(title)
 	box.add_child(_spacer(4.0))
 
-	var subtitle := _label("The house has gone dark. Find five embers in the garden and wake its hearth before the last light fades.",
+	var subtitle := _label("The house has gone dark. Find five embers in the garden and inside the house, then wake its hearth before the last light fades.",
 		19, Color(0.92, 0.87, 0.79, 0.92), _font_body)
 	subtitle.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	subtitle.custom_minimum_size = Vector2(440.0, 0.0)
@@ -1083,14 +1133,16 @@ func _build_title_overlay() -> void:
 	rows.add_theme_constant_override("separation", 5)
 	instructions.add_child(rows)
 	if _touch_mode:
-		_add_key_row(rows, "Left stick", "Move around the garden")
+		_add_key_row(rows, "Left stick", "Move around")
 		_add_key_row(rows, "JUMP", "Jump")
 		_add_key_row(rows, "LIGHT", "Light the hearth")
+		_add_key_row(rows, "DOOR", "Open and close the front door")
 		_add_key_row(rows, "RESTART", "Start over")
 	else:
-		_add_key_row(rows, "WASD / Arrows", "Move around the garden")
+		_add_key_row(rows, "WASD / Arrows", "Move around")
 		_add_key_row(rows, "Space", "Jump")
-		_add_key_row(rows, "E  /  R", "Light the hearth  /  Restart")
+		_add_key_row(rows, "E  /  F", "Light the hearth  /  Open the door")
+		_add_key_row(rows, "R", "Start over")
 	box.add_child(_spacer(22.0))
 
 	var begin_button := _make_button("Begin")

@@ -19,6 +19,7 @@ var _move_vector := Vector2.ZERO
 var _stick: TouchStick
 var _jump: TouchButton
 var _light: TouchButton
+var _door: TouchButton
 var _restart: TouchButton
 
 
@@ -95,6 +96,29 @@ func _build() -> void:
 	_light.pressed_up.connect(_on_light_up)
 	add_child(_light)
 
+	_door = TouchButton.new()
+	_door.name = "DoorButton"
+	_door.label = "DOOR"
+	_door.action = &"door"
+	_door.font = _font_bold
+	_door.font_size = 18
+	_door.round_shape = true
+	_door.fill = Color(0.08, 0.105, 0.175, 0.86)
+	_door.fill_down = Color(0.16, 0.2, 0.3, 0.94)
+	_door.border = Color(0.42, 0.78, 0.78, 0.92)
+	_door.text_color = COL_CREAM
+	_door.anchor_left = 1.0
+	_door.anchor_right = 1.0
+	_door.anchor_top = 1.0
+	_door.anchor_bottom = 1.0
+	_door.offset_left = -338.0
+	_door.offset_right = -204.0
+	_door.offset_top = -288.0
+	_door.offset_bottom = -154.0
+	_door.pressed_down.connect(_on_door_down)
+	_door.pressed_up.connect(_on_door_up)
+	add_child(_door)
+
 	_restart = TouchButton.new()
 	_restart.name = "RestartButton"
 	_restart.label = "RESTART"
@@ -127,11 +151,14 @@ func set_active(value: bool) -> void:
 			_jump.cancel()
 		if _light != null:
 			_light.cancel()
+		if _door != null:
+			_door.cancel()
 		if _restart != null:
 			_restart.cancel()
 		_release_move_actions()
 		Input.action_release(&"jump")
 		Input.action_release(&"interact")
+		Input.action_release(&"door")
 
 
 func get_move_vector() -> Vector2:
@@ -177,6 +204,15 @@ func _on_light_down() -> void:
 
 func _on_light_up() -> void:
 	Input.action_release(&"interact")
+
+
+func _on_door_down() -> void:
+	if _active:
+		Input.action_press(&"door")
+
+
+func _on_door_up() -> void:
+	Input.action_release(&"door")
 
 
 func _on_restart_down() -> void:

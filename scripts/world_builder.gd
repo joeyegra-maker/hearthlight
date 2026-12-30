@@ -12,12 +12,23 @@ const POND_CENTER := Vector2(8.6, 7.8)
 const POND_RADIUS := 3.15
 const WELL_POS := Vector2(4.2, 19.8)
 const BENCH_POS := Vector2(-4.9, 20.3)
+const DOOR_OPEN_ANGLE := 1.92
 
 var glow_texture: GradientTexture2D
 var window_glows: Array[MeshInstance3D] = []
 var porch_lights: Array[OmniLight3D] = []
 var garden_lights: Array[OmniLight3D] = []
 var reserved_spots: Array[Vector3] = []
+var interior: HouseInterior
+var door_leaf: Node3D
+var door_body: StaticBody3D
+var door_shape: CollisionShape3D
+var door_is_open := false
+var window_glass_mats: Array[StandardMaterial3D] = []
+var _house: Node3D
+var _door_angle := 0.0
+var _door_target := 0.0
+var _indoor_view := false
 
 var _mat_cache: Dictionary = {}
 var _window_glow_mat: StandardMaterial3D
@@ -50,6 +61,7 @@ func build() -> void:
 	_build_sky_and_lights()
 	_build_ground()
 	_build_house()
+	_build_interior()
 	_build_pond()
 	_build_well()
 	_build_bench_and_mailbox()
@@ -70,6 +82,22 @@ func _process(delta: float) -> void:
 		light.light_energy = 0.8 + 1.1 * _glow_level + (2.4 + 0.35 * sin(_time * 3.0)) * _glow_boost
 	for light in garden_lights:
 		light.light_energy = 0.95 + 0.45 * _glow_level + 0.5 * _glow_boost
+	for mat in window_glass_mats:
+		mat.emission_energy_multiplier = 0.5 + 0.7 * _glow_level + 1.3 * _glow_boost
+	# The additive window halos are made for the outside view. From inside the
+	# room they would block the view of the garden, so they hide indoors.
+	for halo in window_glows:
+		halo.visible = not _indoor_view
+	# Swing the front door toward its open or shut angle.
+	if absf(_door_angle - _door_target) > 0.0005:
+		_door_angle = move_toward(_door_angle, _door_target, delta * 3.4)
+		_apply_door()
+	if interior != null:
+		interior.update(delta, _time, _glow_level, _glow_boost)
+
+
+func set_indoor_view(value: bool) -> void:
+	_indoor_view = value
 
 
 func set_glow(level: float, boost: float = 0.0) -> void:
@@ -480,10 +508,12 @@ func _build_house() -> void:
 	if packed == null:
 		push_error("House model is missing: res://assets/models/house.glb")
 		return
-	var house: Node3D = packed.instantiate()
-	house.name = "StorybookHouse"
-	add_child(house)
-	_add_house_collision(house)
+	_house = packed.instantiate()
+	_house.name = "StorybookHouse"
+	add_child(_house)
+	_setup_house_materials(_house)
+	_setup_front_door()
+	_build_house_colliders()
 
 	# Small warm halos sit inside the window frames, so they glow without washing
 	# out the walls. Their alpha rises with each ember found.
@@ -528,7 +558,7 @@ func _add_window_halo(pos: Vector3, size: float) -> void:
 	window_glows.append(halo)
 
 
-func _add_house_collision(node: Node) -> void:
+func _setup_house_materials(node: Node) -> void:
 	if node is MeshInstance3D:
 		var mi := node as MeshInstance3D
 		if mi.mesh != null:
@@ -542,22 +572,98 @@ func _add_house_collision(node: Node) -> void:
 					continue
 				var mat := source.duplicate() as StandardMaterial3D
 				mat.disable_receive_shadows = true
-				if mat.resource_name == "WindowGlass":
-					mat.albedo_color = Color(0.95, 0.68, 0.35)
-					mat.emission = Color(1.0, 0.5, 0.18)
-					mat.emission_energy_multiplier = 2.2
+				if mat.resource_name.begins_with("WindowGlass"):
+					# Clear, warm glass: the room inside and the garden outside
+					# both show through, and the glow grows with each ember.
+					mat.albedo_color = Color(1.0, 0.82, 0.55, 0.2)
+					mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+					mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+					mat.roughness = 0.12
+					mat.metallic = 0.0
+					mat.emission_enabled = true
+					mat.emission = Color(1.0, 0.56, 0.2)
+					mat.emission_energy_multiplier = 1.1
+					window_glass_mats.append(mat)
 				mi.set_surface_override_material(i, mat)
-			var shape := mi.mesh.create_trimesh_shape()
-			if shape != null:
-				var body := StaticBody3D.new()
-				body.name = "HouseCollision"
-				var collision := CollisionShape3D.new()
-				collision.shape = shape
-				collision.transform = mi.global_transform
-				body.add_child(collision)
-				add_child(body)
 	for child in node.get_children():
-		_add_house_collision(child)
+		_setup_house_materials(child)
+
+
+func _setup_front_door() -> void:
+	door_leaf = _house.find_child("FrontDoor", true, false) as Node3D
+	if door_leaf == null:
+		push_error("FrontDoor node is missing from house.glb")
+		return
+	door_leaf.rotation.y = 0.0
+	# The leaf origin sits on the left hinge, so the collider is offset to the
+	# middle of the door slab and swings with it.
+	door_body = StaticBody3D.new()
+	door_body.name = "FrontDoorCollision"
+	door_shape = CollisionShape3D.new()
+	var shape := BoxShape3D.new()
+	shape.size = Vector3(1.06, 2.46, 0.2)
+	door_shape.shape = shape
+	door_shape.position = Vector3(0.54, 1.76, 0.055)
+	door_body.add_child(door_shape)
+	door_leaf.add_child(door_body)
+	_door_angle = 0.0
+	_door_target = 0.0
+	door_is_open = false
+	_apply_door()
+
+
+func _apply_door() -> void:
+	if door_leaf != null:
+		door_leaf.rotation.y = _door_angle
+	if door_shape != null:
+		# Only block the doorway while the leaf is nearly shut. The open leaf
+		# never traps the player in the swing arc.
+		door_shape.set_deferred("disabled", _door_angle >= 0.3)
+
+
+func set_door_open(open: bool, instant: bool = false) -> void:
+	door_is_open = open
+	_door_target = DOOR_OPEN_ANGLE if open else 0.0
+	if instant:
+		_door_angle = _door_target
+		_apply_door()
+
+
+func toggle_door(player_pos: Vector3) -> bool:
+	if door_is_open:
+		# Do not shut the leaf on the player while they stand in the doorway.
+		if absf(player_pos.x) < 0.8 and player_pos.z > 1.9 and player_pos.z < 3.45:
+			return false
+		set_door_open(false)
+		return true
+	set_door_open(true)
+	return true
+
+
+func is_near_door(pos: Vector3) -> bool:
+	return absf(pos.x) <= 0.95 and pos.z >= 2.25 and pos.z <= 4.0 and pos.y < 2.0
+
+
+func is_inside_house(pos: Vector3) -> bool:
+	return absf(pos.x) < 3.96 and pos.z > -2.95 and pos.z < 3.02 and pos.y > 0.2
+
+
+func _build_house_colliders() -> void:
+	# Foundation slab and the porch deck. The walls and every interior piece get
+	# their own box colliders from the interior builder, which leaves a real gap
+	# at the front doorway.
+	_collider_box(Vector3(0.0, 0.25, 0.0), Vector3(9.02, 0.5, 7.02))
+	_collider_box(Vector3(0.0, 0.265, 4.13), Vector3(5.1, 0.53, 1.95))
+	for px in [-2.33, 2.33]:
+		for pz in [3.36, 4.98]:
+			_collider_cylinder(Vector3(px, 1.9, pz), 0.14, 2.9)
+
+
+func _build_interior() -> void:
+	interior = HouseInterior.new()
+	interior.name = "HouseInterior"
+	add_child(interior)
+	interior.build(glow_texture)
 
 
 # ---------------------------------------------------------------------------

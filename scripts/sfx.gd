@@ -27,6 +27,7 @@ func _ready() -> void:
 	_cache["win"] = _make_notes([523.25, 659.25, 783.99, 1046.5, 1318.51, 1567.98, 2093.0], 0.11, 0.5, 0.45)
 	_cache["lose"] = _make_notes([392.0, 329.63, 261.63, 196.0], 0.18, 0.42, 0.34, 0.2)
 	_cache["click"] = _make_notes([660.0, 880.0], 0.035, 0.09, 0.22)
+	_cache["door"] = _make_notes([196.0, 164.81, 146.83], 0.075, 0.2, 0.26, 0.5)
 
 
 func play(sound: String, pitch: float = 1.0) -> void:

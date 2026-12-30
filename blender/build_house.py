@@ -17,7 +17,7 @@ import os
 import random
 
 import bpy
-from mathutils import Vector
+from mathutils import Matrix, Vector
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROJECT_DIR = os.path.dirname(SCRIPT_DIR)
@@ -48,6 +48,8 @@ scene.collection.children.link(model_col)
 rig_col = bpy.data.collections.new("PreviewRig")
 scene.collection.children.link(rig_col)
 house_parts = []
+door_parts = []
+current_parts = None
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +136,7 @@ def _finish(obj, material, smooth=False, bevel_w=0.0, segments=2):
         mod.limit_method = "ANGLE"
         mod.angle_limit = math.radians(40)
         bpy.ops.object.modifier_apply(modifier=mod.name)
-    house_parts.append(obj)
+    (house_parts if current_parts is None else current_parts).append(obj)
     return obj
 
 
@@ -290,11 +292,16 @@ def add_round_window(facing, c_along, z, radius=0.48):
 
 
 def add_door():
+    global current_parts
     y = FRONT_Y
     door_bottom = 0.52
     rect_h = 1.95
     arch_radius = 0.54
     arch_center_z = door_bottom + rect_h
+
+    # The leaf parts go into their own object (FrontDoor) so Godot can swing
+    # them around the hinge. The frame and doormat stay with the house.
+    current_parts = door_parts
 
     # Slab and rounded top
     box("DoorSlab", (0, y - 0.055, door_bottom + rect_h / 2), (1.08, 0.13, rect_h), M["DoorOchre"], bevel_w=0.045)
@@ -307,6 +314,8 @@ def add_door():
     box("DoorFrameTop", (0, y - 0.09, 3.0), (1.5, 0.22, 0.16), M["PorchTrim"], bevel_w=0.035)
     # Keystone
     box("DoorKeystone", (0, y - 0.13, 3.02), (0.22, 0.26, 0.28), M["WindowFrame"], bevel_w=0.04)
+
+    current_parts = door_parts
 
     # Lower raised panel
     face_box("DoorLowerPanel", Vector((0, y, 0)), "front", dz=1.15, out=0.035, width=0.72, height=0.62, thick=0.045, material=M["DoorPanel"], bevel_w=0.03)
@@ -333,6 +342,8 @@ def add_door():
     sphere("WreathBowL", (-0.075, y - 0.22, 1.88), 0.07, M["DoorPanel"], segments=12, rings=8, scale=(1.0, 0.45, 0.75))
     sphere("WreathBowR", (0.075, y - 0.22, 1.88), 0.07, M["DoorPanel"], segments=12, rings=8, scale=(1.0, 0.45, 0.75))
     sphere("WreathBowKnot", (0, y - 0.235, 1.88), 0.045, M["DoorPanel"], segments=10, rings=6)
+
+    current_parts = None
 
     # Doormat
     box("Doormat", (0, y - 0.58, 0.532), (1.05, 0.5, 0.025), M["DoorMat"], bevel_w=0.03)
@@ -381,13 +392,69 @@ def add_smoke_stack_in_model():
 box("Foundation", (0, 0, 0.25), (2 * W + 0.62, 2 * D + 0.62, 0.5), M["Foundation"], bevel_w=0.07)
 
 # Gabled wall block (pentagonal prism)
-prism(
+wall_block = prism(
     "WallBlock",
     [(-W, -D, FIND), (W, -D, FIND), (W, -D, H), (0, -D, R), (-W, -D, H),
      (-W, D, FIND), (W, D, FIND), (W, D, H), (0, D, R), (-W, D, H)],
     [(0, 4, 3, 2, 1), (5, 6, 7, 8, 9), (0, 1, 6, 5), (1, 2, 7, 6), (2, 3, 8, 7), (3, 4, 9, 8), (4, 0, 5, 9)],
     M["WallCream"],
 )
+
+
+def _apply_boolean(cutter):
+    mod = wall_block.modifiers.new("Opening", "BOOLEAN")
+    mod.operation = "DIFFERENCE"
+    mod.solver = "EXACT"
+    mod.object = cutter
+    bpy.ops.object.select_all(action="DESELECT")
+    wall_block.select_set(True)
+    bpy.context.view_layer.objects.active = wall_block
+    bpy.ops.object.modifier_apply(modifier=mod.name)
+    bpy.data.objects.remove(cutter, do_unlink=True)
+
+
+def cut_wall_opening(loc, size):
+    """Boolean-cut a rectangular opening through one wall of the shell."""
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+    cutter = bpy.context.object
+    cutter.scale = size
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    _apply_boolean(cutter)
+
+
+# Hollow the wall block first, so the house has a real room inside with walls
+# about 0.16 m thick instead of a solid cream block.
+T_IN = 0.16
+xi, yi = W - T_IN, D - T_IN
+inner_mesh = bpy.data.meshes.new("InnerVolumeMesh")
+inner_mesh.from_pydata(
+    [(-xi, -yi, FIND), (xi, -yi, FIND), (xi, -yi, H), (0, -yi, R), (-xi, -yi, H),
+     (-xi, yi, FIND), (xi, yi, FIND), (xi, yi, H), (0, yi, R), (-xi, yi, H)],
+    [],
+    [(0, 4, 3, 2, 1), (5, 6, 7, 8, 9), (0, 1, 6, 5), (1, 2, 7, 6), (2, 3, 8, 7), (3, 4, 9, 8), (4, 0, 5, 9)],
+)
+inner_mesh.update()
+inner_cutter = bpy.data.objects.new("InnerVolume", inner_mesh)
+scene.collection.objects.link(inner_cutter)
+bpy.context.view_layer.objects.active = inner_cutter
+inner_cutter.select_set(True)
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.mesh.normals_make_consistent(inside=False)
+bpy.ops.object.mode_set(mode="OBJECT")
+_apply_boolean(inner_cutter)
+
+# Real openings so the player can walk in and windows show the garden.
+# Front doorway (the hinged leaf is added in add_door).
+cut_wall_opening((0, -D, 1.735), (1.10, 0.6, 2.60))
+# Front and back rectangular windows.
+for sx in (-1, 1):
+    cut_wall_opening((sx * 2.55, -D, 2.55), (1.12, 0.6, 1.42))
+    cut_wall_opening((sx * 2.55, D, 2.55), (1.12, 0.6, 1.42))
+# Side windows.
+for sx in (-1, 1):
+    for sy in (-1, 1):
+        cut_wall_opening((sx * W, sy * 1.55, 2.6), (0.6, 0.92, 1.37))
 
 # Foundation stones along the visible faces
 for i in range(13):
@@ -612,7 +679,34 @@ bpy.ops.mesh.select_all(action="SELECT")
 bpy.ops.mesh.normals_make_consistent(inside=False)
 bpy.ops.object.mode_set(mode="OBJECT")
 
-# Export the game asset first (only the house is selected).
+# Join the front door leaf into its own object. Its origin sits on the left
+# hinge so Godot can swing it open inward with one rotation.
+bpy.ops.object.select_all(action="DESELECT")
+for obj in door_parts:
+    obj.select_set(True)
+bpy.context.view_layer.objects.active = door_parts[0]
+bpy.ops.object.join()
+front_door = bpy.context.object
+front_door.name = "FrontDoor"
+front_door.data.name = "FrontDoorMesh"
+bpy.ops.object.transform_apply(location=True, rotation=True, scale=True)
+bpy.ops.object.select_all(action="DESELECT")
+front_door.select_set(True)
+bpy.context.view_layer.objects.active = front_door
+bpy.ops.object.mode_set(mode="EDIT")
+bpy.ops.mesh.select_all(action="SELECT")
+bpy.ops.mesh.normals_make_consistent(inside=False)
+bpy.ops.object.mode_set(mode="OBJECT")
+door_hinge = Vector((-0.54, -D, 0.0))
+front_door.data.transform(Matrix.Translation(-door_hinge))
+front_door.location = door_hinge
+print("FRONT_DOOR_PARTS=%d" % len(door_parts))
+
+# Export the game asset first (the house and the door leaf are selected).
+bpy.ops.object.select_all(action="DESELECT")
+house.select_set(True)
+front_door.select_set(True)
+bpy.context.view_layer.objects.active = house
 os.makedirs(os.path.dirname(OUT_GLB), exist_ok=True)
 bpy.ops.export_scene.gltf(
     filepath=OUT_GLB,
@@ -720,8 +814,11 @@ bpy.ops.wm.save_as_mainfile(filepath=OUT_BLEND)
 print("HOUSE_GLB=%s" % OUT_GLB)
 print("HOUSE_BLEND=%s" % OUT_BLEND)
 print("HOUSE_TRIS=%d" % sum(len(p.vertices) - 2 for p in house.data.polygons))
-try:
-    bpy.ops.render.render(write_still=True)
-    print("HOUSE_PREVIEW=%s" % OUT_PREVIEW)
-except Exception as exc:  # A preview failure should not block the asset export.
-    print("PREVIEW_RENDER_FAILED=%s" % exc)
+if os.environ.get("HOUSE_SKIP_PREVIEW") == "1":
+    print("PREVIEW_SKIPPED")
+else:
+    try:
+        bpy.ops.render.render(write_still=True)
+        print("HOUSE_PREVIEW=%s" % OUT_PREVIEW)
+    except Exception as exc:  # A preview failure should not block the asset export.
+        print("PREVIEW_RENDER_FAILED=%s" % exc)
