@@ -20,14 +20,16 @@ jobs:
           URL=$(curl -sL https://tmpfiles.org/wPeswsrk1uQD/hearthlight_v15.tar.gz | grep -oE 'https://tmpfiles.org/dl/[^"]+hearthlight_v15\.tar\.gz' | head -1)
           echo "Downloading $URL"
           curl -sSL -o /tmp/project.tar.gz "$URL"
-          tar -tzf /tmp/project.tar.gz | head -8
           tar -xzf /tmp/project.tar.gz
+          rm -rf .github/workflows
+          git checkout origin/main -- .github/workflows/android.yml
           ls -la scripts docs/screens | head -30
 
       - name: Commit the V1.5 files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git status --short | head -30
           git add -A
           git commit -m "Hearthlight V1.5: enterable house, working front door, interior room, indoor ember" || true
           git push origin main
