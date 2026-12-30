@@ -1,0 +1,14 @@
+# Godot generated cache
+.godot/
+
+# Blender backups
+blender/*.blend1
+
+# Exported builds (the Android APK is attached to GitHub Releases)
+build/
+
+# Local Android signing key
+.android/
+
+# Logs
+*.log
